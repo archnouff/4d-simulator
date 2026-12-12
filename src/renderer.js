@@ -1,5 +1,5 @@
 'use strict';
-// WebGL2 wrapper: compiles the generated shaders and draws one full-screen triangle.
+// WebGL2 wrapper: compiles the generated shaders and draws one full-viewport triangle.
 // The canvas renders below screen resolution (`scale`) and the browser upscales it.
 
 class Renderer {
@@ -14,9 +14,11 @@ class Renderer {
     this.program = Renderer.link(gl, sources.vs, sources.fs);
     this.vao = gl.createVertexArray();
     this.scale = 0.75;
+    this.orbData = new Float32Array(4 * WORLD.ORB_COUNT);
     this.u = {};
-    for (const name of ['uRes', 'uPos', 'uRight', 'uUp', 'uFwd', 'uAna', 'uTan', 'uTime', 'uSun',
-      'uOrb', 'uOrbMask', 'uSpinM', 'uSpinC', 'uFlags', 'uGhostStep', 'uZero']) {
+    for (const name of ['uMode', 'uRes', 'uOrigin', 'uRetN', 'uRetCols', 'uJitter', 'uPos', 'uRight', 'uUp',
+      'uFwd', 'uAna', 'uTan', 'uTime', 'uSun', 'uOrb', 'uOrbMask', 'uSpinM', 'uSpinC', 'uFlags',
+      'uGhostStep', 'uZero']) {
       this.u[name] = gl.getUniformLocation(this.program, name);
     }
   }
@@ -55,13 +57,11 @@ class Renderer {
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
   }
 
+  fullRect() { return { x: 0, y: 0, w: this.canvas.width, h: this.canvas.height }; }
+
   // view: { pos, right, up, fwd, ana, tanHalfFov }, scene: { time, orbs, orbMask, spinM, ghosts, shadows }
-  render(view, scene) {
+  upload(view, scene, ghosts) {
     const gl = this.gl, u = this.u;
-    this.resize();
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.useProgram(this.program);
-    gl.uniform2f(u.uRes, this.canvas.width, this.canvas.height);
     gl.uniform4fv(u.uPos, view.pos);
     gl.uniform4fv(u.uRight, view.right);
     gl.uniform4fv(u.uUp, view.up);
@@ -70,15 +70,45 @@ class Renderer {
     gl.uniform1f(u.uTan, view.tanHalfFov);
     gl.uniform1f(u.uTime, scene.time);
     gl.uniform4fv(u.uSun, WORLD.SUN);
-    const orbData = new Float32Array(4 * WORLD.ORB_COUNT);
-    scene.orbs.forEach((o, i) => orbData.set(o, 4 * i));
-    gl.uniform4fv(u.uOrb, orbData);
+    this.orbData.fill(0);
+    scene.orbs.forEach((o, i) => this.orbData.set(o, 4 * i));
+    gl.uniform4fv(u.uOrb, this.orbData);
     gl.uniform1i(u.uOrbMask, scene.orbMask);
     gl.uniformMatrix4fv(u.uSpinM, false, toGLMatrix(scene.spinM));
     gl.uniform4fv(u.uSpinC, WORLD.SPIN_C);
-    gl.uniform1i(u.uFlags, (scene.ghosts ? 1 : 0) | (scene.shadows ? 2 : 0));
+    gl.uniform1i(u.uFlags, (ghosts ? 1 : 0) | (scene.shadows ? 2 : 0));
     gl.uniform1f(u.uGhostStep, 1.0);
     gl.uniform1i(u.uZero, 0);
+  }
+
+  // The slice view, into a rectangle of the canvas (the whole canvas, or an inset).
+  drawSlice(view, scene, rect) {
+    const gl = this.gl, u = this.u;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(rect.x, rect.y, rect.w, rect.h);
+    gl.useProgram(this.program);
+    this.upload(view, scene, scene.ghosts);
+    gl.uniform1i(u.uMode, 0);
+    gl.uniform2f(u.uOrigin, rect.x, rect.y);
+    gl.uniform2f(u.uRes, rect.w, rect.h);
+    gl.bindVertexArray(this.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  // The 3D retina of the 4D eye: N sheets of N x N voxels, tiled `cols` per row in `fbo`.
+  // jitter: where inside its voxel each ray goes, in voxels, each in [-0.5, 0.5].
+  drawRetina(fbo, N, cols, rows, view, scene, jitter = [0, 0, 0]) {
+    const gl = this.gl, u = this.u;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, cols * N, rows * N);
+    gl.useProgram(this.program);
+    this.upload(view, scene, false);
+    gl.uniform1i(u.uMode, 1);
+    gl.uniform2f(u.uOrigin, 0, 0);
+    gl.uniform2f(u.uRes, N, N);
+    gl.uniform1i(u.uRetN, N);
+    gl.uniform1i(u.uRetCols, cols);
+    gl.uniform3fv(u.uJitter, jitter);
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }

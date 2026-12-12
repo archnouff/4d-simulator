@@ -42,6 +42,17 @@ html, body {
 .marker { position: absolute; top: -3px; width: 4px; height: 16px; margin-left: -2px; background: #ffd34d; border-radius: 2px; }
 .gauge-labels { display: flex; justify-content: space-between; font-size: 11px; color: #aab3c0; margin-top: 2px; }
 
+#eye-frame { position: absolute; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 6px; }
+#eye-caption {
+  position: absolute; left: 6px; top: 6px; padding: 2px 7px; border-radius: 4px;
+  background: rgba(12, 16, 24, 0.62); font-size: 12px; color: #dfe5ee;
+}
+#eye-main-caption { top: 12px; left: 50%; transform: translateX(-50%); white-space: nowrap; }
+.eye-label {
+  position: absolute; left: 0; top: 0; font-size: 12px; font-weight: 600;
+  text-shadow: 0 1px 2px #000, 0 0 6px #000; will-change: transform;
+}
+
 #toast {
   position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%);
   background: rgba(12, 16, 24, 0.78); padding: 8px 16px; border-radius: 8px;

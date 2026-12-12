@@ -20,11 +20,21 @@
     return;
   }
 
+  // The 4D eye is a bonus: if its shaders fail somewhere, the game runs without it.
+  let eye = null;
+  try {
+    eye = new EyeView(renderer);
+  } catch (e) {
+    console.warn('4D eye view disabled:', e);
+  }
+
   const input = new Input(canvas);
   const player = new Player();
+  const EYE_INSET = 0, EYE_MAIN = 1, EYE_OFF = 2;
   const state = {
     seed: 1, orbs: [], mask: 0, collected: 0,
     ghosts: true, shadows: true, showHelp: true, autoScale: true, time: 0, fps: 0,
+    eye: eye ? EYE_INSET : EYE_OFF,
   };
 
   function newOrbs() {
@@ -85,7 +95,7 @@
   // ---- Help, with key names from the user's keyboard layout (AZERTY shows Z Q S D) ----
   const L = {
     KeyW: 'W', KeyA: 'A', KeyS: 'S', KeyD: 'D', KeyQ: 'Q', KeyE: 'E', KeyZ: 'Z', KeyC: 'C',
-    KeyR: 'R', KeyF: 'F', KeyG: 'G', KeyB: 'B', KeyV: 'V', KeyO: 'O', KeyH: 'H',
+    KeyR: 'R', KeyF: 'F', KeyG: 'G', KeyB: 'B', KeyV: 'V', KeyO: 'O', KeyH: 'H', KeyI: 'I',
   };
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   function renderHelp() {
@@ -97,6 +107,8 @@
       [`Right-drag, ${L.KeyZ} / ${L.KeyC}`, 'Turn toward kata / ana'],
       [`Wheel, ${L.KeyR} / ${L.KeyF}`, 'Twist the slice around your view'],
       ['Tab', 'Swap to the perpendicular slice'],
+      [L.KeyI, '4D eye: inset, full view, off'],
+      ['Arrows', 'Turn the 4D eye view'],
       [`${L.KeyG}, ${L.KeyB}, ${L.KeyV}`, 'Ghosts, shadows, fly'],
       [`${L.KeyO}, ${L.KeyH}, [ ]`, 'Reset view, help, resolution'],
     ];
@@ -132,7 +144,13 @@
     }
     if (pressed.has('KeyO')) {
       player.resetOrientation();
+      if (eye) eye.resetOrbit();
       toast('View aligned with the world axes');
+    }
+    if (pressed.has('KeyI') && eye) {
+      state.eye = (state.eye + 1) % 3;
+      applyEyeMode();
+      toast(['4D eye in the corner', '4D eye full view, slice view in the corner', '4D eye off'][state.eye]);
     }
     if (pressed.has('KeyH')) {
       state.showHelp = !state.showHelp;
@@ -174,6 +192,51 @@
     return best;
   }
 
+  // ---- 4D eye layout -----------------------------------------------------------------
+  // The inset sits under the stats line. In inset mode it shows the 4D eye; in full mode
+  // the 4D eye fills the screen and the inset shows the slice view.
+  let insetCss = { left: 12, top: 56, w: 300, h: 300 };
+  function layoutInset() {
+    const size = Math.round(Math.max(160, Math.min(innerHeight * 0.4, innerWidth * 0.34, 420)));
+    const top = Math.round($('stats').getBoundingClientRect().bottom + 8);
+    insetCss = { left: 12, top, w: size, h: size };
+    const s = $('eye-frame').style;
+    s.left = insetCss.left + 'px';
+    s.top = top + 'px';
+    s.width = size + 'px';
+    s.height = size + 'px';
+    $('eye-main-caption').style.top = top + 'px';
+  }
+  function insetCanvasRect() {
+    const sx = canvas.width / canvas.clientWidth, sy = canvas.height / canvas.clientHeight;
+    const h = Math.round(insetCss.h * sy);
+    return {
+      x: Math.round(insetCss.left * sx), y: Math.round(canvas.height - (insetCss.top + insetCss.h) * sy),
+      w: Math.round(insetCss.w * sx), h,
+    };
+  }
+  function applyEyeMode() {
+    const m = state.eye;
+    if (eye) eye.invalidate();   // its history is stale after time away
+    $('eye-frame').hidden = m === EYE_OFF;
+    $('eye-caption').innerHTML = m === EYE_INSET ? '<b>4D eye</b> · 3D retina' : 'Slice view';
+    $('eye-main-caption').hidden = m !== EYE_MAIN;
+    $('eye-ana').hidden = $('eye-kata').hidden = m === EYE_OFF;
+    $('crosshair').hidden = m === EYE_MAIN;
+    layoutInset();
+  }
+  // "ana" and "kata" at the two ends of one edge of the retina cube.
+  function placeEyeLabels(box) {
+    const ka = eye.project([1, -1, -1], box), an = eye.project([1, -1, 1], box);
+    const dx = an[0] - ka[0], dy = an[1] - ka[1], l = Math.hypot(dx, dy) || 1;
+    const ox = (dx / l) * 18, oy = (dy / l) * 18;
+    $('eye-ana').style.transform = `translate(${an[0] + ox}px, ${an[1] + oy}px) translate(-50%, -50%)`;
+    $('eye-kata').style.transform = `translate(${ka[0] - ox}px, ${ka[1] - oy}px) translate(-50%, -50%)`;
+  }
+  // Retina resolution follows the render scale, so the automatic adjustment covers it too.
+  const retinaN = (base, lo, hi) => Math.max(lo, Math.min(hi, Math.round((base * renderer.scale) / 8) * 8));
+  window.addEventListener('resize', layoutInset);
+
   // ---- HUD ---------------------------------------------------------------------------
   const GAUGE_RANGE = 8; // meters of ana offset shown on each side
   const pct = (m) => (Math.min(1, m / GAUGE_RANGE) * 50).toFixed(2) + '%';
@@ -203,8 +266,8 @@
       const a = Math.abs(ana);
       $('t-state').textContent = a < WORLD.ORB_R ? 'in your slice' : a < ghostReach ? 'ghost' : '';
     }
-    const flags = [state.ghosts ? 'ghosts' : null, state.shadows ? 'shadows' : null, player.fly ? 'flying' : null]
-      .filter(Boolean).join(', ');
+    const flags = [state.ghosts ? 'ghosts' : null, state.shadows ? 'shadows' : null, player.fly ? 'flying' : null,
+      state.eye !== EYE_OFF ? (eye.N ? `eye ${eye.N}³` : 'eye') : null].filter(Boolean).join(', ');
     $('stats').textContent = `Orbs ${state.collected} / ${state.orbs.length}   |   ${Math.round(state.fps)} fps, `
       + `${Math.round(renderer.scale * 100)}% resolution   |   ${flags || 'no effects'}`;
     const p = player.pos;
@@ -215,7 +278,7 @@
   }
 
   // ---- Loop --------------------------------------------------------------------------
-  let last = performance.now(), fpsFrames = 0, fpsTime = 0, hudTime = 0, longFrame = false;
+  let last = performance.now(), frameTimes = [], fpsTime = 0, hudTime = 0;
   function frame(now) {
     const raw = Math.max(0, (now - last) / 1000);
     last = now;
@@ -232,24 +295,41 @@
       player.respawn();
     }
     collectOrbs();
+    if (eye) eye.update(dt, active ? input : NO_INPUT);
 
-    renderer.render(player.view(), {
+    renderer.resize();
+    const view = player.view();
+    const scene = {
       time: state.time, orbs: state.orbs, orbMask: state.mask, spinM,
       ghosts: state.ghosts, shadows: state.shadows,
-    });
+    };
+    const full = renderer.fullRect();
+    if (state.eye === EYE_INSET) {
+      renderer.drawSlice(view, scene, full);
+      eye.render(view, scene, insetCanvasRect(), retinaN(64, 40, 96), 0.86);
+      placeEyeLabels(insetCss);
+    } else if (state.eye === EYE_MAIN) {
+      eye.render(view, scene, full, retinaN(112, 48, 128), 1);
+      renderer.drawSlice(view, scene, insetCanvasRect());
+      placeEyeLabels({ left: 0, top: 0, w: canvas.clientWidth, h: canvas.clientHeight });
+    } else {
+      renderer.drawSlice(view, scene, full);
+    }
 
-    fpsFrames++;
+    frameTimes.push(raw);
     fpsTime += raw;
-    if (raw > 0.25) longFrame = true; // shader compile, tab switch: not a GPU-load signal
     if (fpsTime >= 1) {
-      state.fps = fpsFrames / fpsTime;
-      fpsFrames = 0;
+      state.fps = frameTimes.length / fpsTime;
+      // Adapt to the typical (median) frame, leaving out frames over 0.4 s: those are hitches
+      // (a shader compile) or a window the browser is throttling, not a sign of GPU load.
+      // A GPU that is slow on every frame still gets a lighter load.
+      const usable = frameTimes.filter((t) => t < 0.4).sort((a, b) => a - b);
+      frameTimes = [];
       fpsTime = 0;
-      const skip = longFrame;
-      longFrame = false;
-      if (state.autoScale && !skip && !document.hidden) {
-        if (state.fps < 45 && renderer.scale > 0.35) renderer.scale = Math.max(0.35, renderer.scale - 0.1);
-        else if (state.fps > 58 && renderer.scale < 1) renderer.scale = Math.min(1, renderer.scale + 0.05);
+      if (state.autoScale && !document.hidden && usable.length >= 3) {
+        const typicalFps = 1 / Math.max(1e-3, usable[usable.length >> 1]);
+        if (typicalFps < 45 && renderer.scale > 0.35) renderer.scale = Math.max(0.35, renderer.scale - 0.1);
+        else if (typicalFps > 58 && renderer.scale < 1) renderer.scale = Math.min(1, renderer.scale + 0.05);
       }
     }
     hudTime += raw;
@@ -257,8 +337,9 @@
     requestAnimationFrame(frame);
   }
   updateHud();
+  applyEyeMode();
   requestAnimationFrame(frame);
 
   // Handy from the dev tools console.
-  window.game = { WORLD, player, state, input, renderer, toast };
+  window.game = { WORLD, player, state, input, renderer, eye, toast, applyEyeMode };
 })();

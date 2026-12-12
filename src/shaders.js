@@ -1,8 +1,16 @@
 'use strict';
-// Builds the GLSL program. The fragment shader ray marches the 4D world, but only along
-// rays that lie in the player's 3D slice (spanned by right, up and forward): that is what
-// a 4D pinhole camera with a 2D sensor sees. Terrain constants are inlined from WORLD so
-// the shader and the physics share one description of the world.
+// Builds the GLSL program. The fragment shader ray marches the 4D world. In slice mode it
+// only follows rays that lie in the player's 3D slice (spanned by right, up and forward):
+// that is what a 4D pinhole camera with a 2D sensor sees. In retina mode it fills the 3D
+// retina of a real 4D eye (see eye.js). Terrain constants are inlined from WORLD so the
+// shader and the physics share one description of the world.
+
+const FULLSCREEN_VS = `#version 300 es
+void main() {
+  // One triangle that covers the whole viewport.
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
 
 function buildShaders(W) {
   const f = (x) => Number(x).toFixed(6);
@@ -10,18 +18,18 @@ function buildShaders(W) {
     .map((t) => `${f(t.a)} * sin(dot(vec3(${f(t.k[0])}, ${f(t.k[1])}, ${f(t.k[2])}), q) + ${f(t.p)})`)
     .join('\n       + ');
 
-  const vs = `#version 300 es
-void main() {
-  // One triangle that covers the whole screen.
-  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-}`;
+  const vs = FULLSCREEN_VS;
 
   const fs = `#version 300 es
 precision highp float;
 precision highp int;
 
-uniform vec2 uRes;
+uniform int uMode;      // 0 = slice view, 1 = retina atlas of the 4D eye
+uniform vec2 uRes;      // viewport size in pixels (retina mode: N x N, one sheet)
+uniform vec2 uOrigin;   // lower-left corner of the viewport, for insets
+uniform int uRetN;      // retina mode: voxels per side
+uniform int uRetCols;   // retina mode: sheets per row of the atlas
+uniform vec3 uJitter;   // retina mode: where inside its voxel each ray goes this frame
 uniform vec4 uPos;      // eye position
 uniform vec4 uRight;    // camera basis: these three span the visible slice
 uniform vec4 uUp;
@@ -41,7 +49,10 @@ uniform float uGhostStep;
 // For the same reason each heavy function (map, cellSDF, shading) has very few call sites.
 uniform int uZero;
 
-out vec4 fragColor;
+layout(location = 0) out vec4 fragColor;
+// Retina mode only: 1 / (1 + depth) of what each voxel sees, depth measured along fwd; 0 for
+// sky. The eye's running average uses it to follow the eye as it moves.
+layout(location = 1) out float fragNear;
 
 const float CELL = ${f(W.CELL)};
 const float HALF = ${f(W.HALF)};
@@ -262,11 +273,14 @@ vec3 skyColor(vec4 rd) {
   return col;
 }
 
-// Anti-aliased grid line; fw = meters covered by one pixel at this point.
+// Anti-aliased grid line; fw = meters covered by one pixel at this point. On screen a line
+// thinner than a pixel fades instead of widening. In the retina it keeps full strength:
+// there the lines become sheets, and they are part of the structure we want to show.
 float lineMask(float c, float spacing, float width, float fw) {
   float f = abs(fract(c / spacing + 0.5) - 0.5) * spacing;
   float w = max(width, 0.5 * fw);
-  return (1.0 - smoothstep(w, w + fw, f)) * min(1.0, width / w) * smoothstep(1.5, 5.0, spacing / fw);
+  float cover = uMode == 1 ? 1.0 : min(1.0, width / w);
+  return (1.0 - smoothstep(w, w + fw, f)) * cover * smoothstep(1.5, 5.0, spacing / fw);
 }
 float gridAxis(float c, float fw) {
   return max(lineMask(c, 2.0, 0.03, fw) * 0.55, lineMask(c, 10.0, 0.07, fw));
@@ -274,20 +288,30 @@ float gridAxis(float c, float fw) {
 
 // The ground carries a grid of the three horizontal axes: X lines purple, Z lines blue,
 // W lines coral. How they cross the slice tells you how your slice sits in the world.
+float gGrid = 0.0;   // grid coverage of the last terrain point shaded (for the retina)
 vec3 terrainColor(vec4 p, vec4 n, float t, vec4 rd) {
   vec3 grass = mix(vec3(0.20, 0.36, 0.15), vec3(0.46, 0.52, 0.24), smoothstep(-6.0, 6.0, p.y));
   vec3 c = mix(vec3(0.47, 0.43, 0.38), grass, smoothstep(0.80, 0.95, n.y));
-  vec4 ns = n - uAna * dot(n, uAna);
+  vec4 ns = n;
+  vec3 g = vec3(1.0), vis = vec3(1.0);
+  if (uMode == 0) {
+    // How fast each coordinate changes inside the slice. When the slice is parallel to the
+    // x = const planes (ana along X), x is constant on screen and its lines must fade out,
+    // otherwise standing on one would paint the whole ground. The retina sees every
+    // direction, so there all three families always show.
+    ns = n - uAna * dot(n, uAna);
+    vec3 an = vec3(uAna.x, uAna.z, uAna.w);
+    g = sqrt(max(vec3(0.0), 1.0 - an * an));
+    vis = smoothstep(0.08, 0.25, g);
+  }
   float fw = t * 2.0 * uTan / uRes.y / max(abs(dot(normalize(ns + 1e-6), rd)), 0.2);
-  // How fast each coordinate changes inside the slice. When the slice is parallel to the
-  // x = const planes (ana along X), x is constant on screen and its lines must fade out,
-  // otherwise standing on one would paint the whole ground.
-  vec3 an = vec3(uAna.x, uAna.z, uAna.w);
-  vec3 g = sqrt(max(vec3(0.0), 1.0 - an * an));
-  vec3 vis = smoothstep(0.08, 0.25, g);
-  c = mix(c, AXIS_COL[0] * 1.25, gridAxis(p.x, fw * max(g.x, 0.02)) * 0.65 * vis.x);
-  c = mix(c, AXIS_COL[2] * 1.25, gridAxis(p.z, fw * max(g.y, 0.02)) * 0.65 * vis.y);
-  c = mix(c, AXIS_COL[3] * 1.25, gridAxis(p.w, fw * max(g.z, 0.02)) * 0.75 * vis.z);
+  vec3 m = vec3(gridAxis(p.x, fw * max(g.x, 0.02)) * vis.x,
+                gridAxis(p.z, fw * max(g.y, 0.02)) * vis.y,
+                gridAxis(p.w, fw * max(g.z, 0.02)) * vis.z);
+  gGrid = max(m.x, max(m.y, m.z));
+  c = mix(c, AXIS_COL[0] * 1.25, m.x * 0.65);
+  c = mix(c, AXIS_COL[2] * 1.25, m.y * 0.65);
+  c = mix(c, AXIS_COL[3] * 1.25, m.z * 0.75);
   return c;
 }
 
@@ -373,8 +397,22 @@ vec3 applyGhosts(vec3 col, vec4 ro, vec4 rd, float tHit) {
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 
 void main() {
-  vec2 uv = (gl_FragCoord.xy * 2.0 - uRes) / uRes.y;
-  vec4 rd = normalize(uFwd + uv.x * uTan * uRight + uv.y * uTan * uUp);
+  vec4 rd;
+  if (uMode == 1) {
+    // Retina atlas: tile k holds sheet k. Voxel (u, v, s) in [-1, 1]^3 looks along
+    // fwd + tan * (u right + v up + s ana): sheet s is a slice tilted toward ana, and the
+    // middle sheet (s = 0) is the slice view.
+    ivec2 fc = ivec2(gl_FragCoord.xy);
+    ivec2 tile = fc / uRetN;
+    int k = tile.y * uRetCols + tile.x;
+    if (k >= uRetN) { fragColor = vec4(0.0); fragNear = 0.0; return; }
+    vec2 l = (vec2(fc - tile * uRetN) + 0.5 + uJitter.xy) / float(uRetN) * 2.0 - 1.0;
+    float s = (float(k) + 0.5 + uJitter.z) / float(uRetN) * 2.0 - 1.0;
+    rd = normalize(uFwd + uTan * (l.x * uRight + l.y * uUp + s * uAna));
+  } else {
+    vec2 uv = ((gl_FragCoord.xy - uOrigin) * 2.0 - uRes) / uRes.y;
+    rd = normalize(uFwd + uv.x * uTan * uRight + uv.y * uTan * uUp);
+  }
   vec4 ro = uPos;
 
   float t = 0.02, m = 0.0, mat = -1.0;
@@ -414,7 +452,19 @@ void main() {
       }
       col = shadeSurface(alb, p, n, rd);
     }
-    col = mix(col, sky, 1.0 - exp(-tHit * 0.006));
+    if (uMode == 0) col = mix(col, sky, 1.0 - exp(-tHit * 0.006));
+  }
+  if (uMode == 1) {
+    // Retina voxel: its colour, and in alpha the square root of its opacity per voxel, in
+    // two bands so the edge pass can tell them apart: [0, 0.5) ground, [0.5, 1] objects.
+    // Sky is empty, the ground is faint apart from its grid lines, and opacity fades with
+    // distance instead of fog.
+    float a = 0.0;
+    if (what == 0) a = 0.5 * sqrt((0.004 + 0.14 * gGrid * gGrid) * exp(-tHit * 0.03));
+    else if (what > 0) a = 0.5 + 0.5 * sqrt(what == 2 ? 0.65 : 0.015 * exp(-tHit * 0.008));
+    fragColor = vec4(pow(aces(col), vec3(1.0 / 2.2)), a);
+    fragNear = what >= 0 ? 1.0 / (1.0 + tHit * dot(rd, uFwd)) : 0.0;
+    return;
   }
   if ((uFlags & 1) != 0) col = applyGhosts(col, ro, rd, tHit);
   fragColor = vec4(pow(aces(col), vec3(1.0 / 2.2)), 1.0);

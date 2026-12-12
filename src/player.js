@@ -33,7 +33,8 @@ class Input {
     this.dragLook = false;    // fallback when pointer lock is refused: look by dragging
     this.alwaysOn = false;    // debug: accept keys without pointer lock
     const active = () => this.locked || this.dragLook || this.alwaysOn;
-    const swallow = new Set(['Tab', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
+    const swallow = new Set(['Tab', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE',
+      'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 
     window.addEventListener('keydown', (e) => {
       if (!active()) return;

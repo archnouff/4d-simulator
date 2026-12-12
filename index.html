@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>4D walk: slice view prototype</title>
+<title>4D walk: slice view and 4D eye</title>
 <link rel="stylesheet" href="src/style.css">
 </head>
 <body>
@@ -27,6 +27,10 @@
   </div>
   <div class="panel" id="frame"></div>
   <div class="panel" id="help"></div>
+  <div id="eye-frame" hidden><div id="eye-caption"></div></div>
+  <div class="panel" id="eye-main-caption" hidden><b>4D eye</b> · the 3D retina, seen from outside</div>
+  <div class="eye-label ana" id="eye-ana" hidden>ana</div>
+  <div class="eye-label kata" id="eye-kata" hidden>kata</div>
   <div id="toast"></div>
 </div>
 
@@ -39,6 +43,10 @@
       <span class="ana">orange</span> and <span class="kata">blue</span> ghosts.</p>
     <p>Find the 12 glowing orbs. The panel at the top right shows where the nearest one is:
       bring its ana offset to zero, by turning or by stepping ana/kata, and it appears.</p>
+    <p>The window at the top left is what a real 4D eye records: a 3D retina, drawn as a
+      translucent cube you look at from outside. Its middle sheet (white square) is your slice
+      view. Things ana of you sit toward its <span class="ana">orange</span> end, things kata
+      toward the <span class="kata">blue</span> end.</p>
     <div id="overlay-help" class="keys"></div>
     <button id="play" type="button">Click to play</button>
   </div>
@@ -50,6 +58,7 @@
 <script src="src/world.js"></script>
 <script src="src/shaders.js"></script>
 <script src="src/renderer.js"></script>
+<script src="src/eye.js"></script>
 <script src="src/player.js"></script>
 <script src="src/main.js"></script>
 </body>
